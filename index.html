@@ -999,7 +999,13 @@ window.addEventListener('offline', () => { _isOnline=false; updateSyncBadge('off
 // ══════════════════════════════════════════
 const CACHE = {
   get(k)   { try { return JSON.parse(localStorage.getItem('dpn_'+k))||null } catch { return null } },
-  set(k,v) { localStorage.setItem('dpn_'+k, JSON.stringify(v)) },
+  set(k,v) { 
+    localStorage.setItem('dpn_'+k, JSON.stringify(v));
+    if (k==='leads') _mem.leads=v;
+    else if (k==='activities') _mem.activities=v;
+    else if (k==='kredits') _mem.kredits=v;
+    else if (k==='wa_history') _mem.wa_history=v;
+  },
 };
 
 // In-memory store (diisi oleh Firestore listeners)
@@ -1127,6 +1133,9 @@ function startFirestoreListeners() {
     _mem.wa_history = snap.docs.map(d => d.data());
     CACHE.set('wa_history', _mem.wa_history);
   }, err => console.error('WA history listener:', err));
+
+  // Seed demo data jika Firestore masih kosong
+  setTimeout(() => seedDemoData(), 2000);
 }
 
 // ══════════════════════════════════════════
@@ -2190,7 +2199,7 @@ function showNotifications(){
 // ══════════════════════════════════════════
 //  SEED DATA (demo)
 // ══════════════════════════════════════════
-function seedDemoData(){
+async function seedDemoData(){
   if(DB.leads().length)return;
   const demoLeads=[
     {id:uid(),nama:'Budi Santoso',hp:'081234567890',alamat:'Jl. Merdeka No.10, Jakarta',usaha:'Toko Sembako Makmur',bidang:'Perdagangan',lama:'8 tahun',omzet:'45000000',laba:'12000000',nominal:'100000000',agunan:'SHM Rumah',sumber:'Referral',status:'Follow Up',catatan:'Butuh modal untuk ekspansi gudang',created:new Date().toISOString()},
@@ -2200,26 +2209,37 @@ function seedDemoData(){
     {id:uid(),nama:'Ahmad Fauzi',hp:'085678901234',alamat:'Jl. Industri No.20',usaha:'Bengkel Las Fauzi',bidang:'Industri/Manufaktur',lama:'10 tahun',omzet:'60000000',laba:'18000000',nominal:'200000000',agunan:'SHM Rumah + BPKB',sumber:'Referral',status:'Cair',catatan:'Kredit sudah cair untuk beli mesin baru',created:new Date(Date.now()-15*24*60*60*1000).toISOString()},
     {id:uid(),nama:'Ratna Sari',hp:'086789012345',alamat:'Jl. Cempaka Putih No.8',usaha:'Catering Bu Ratna',bidang:'Kuliner/F&B',lama:'6 tahun',omzet:'35000000',laba:'10000000',nominal:'80000000',agunan:'SHM Rumah',sumber:'Referral',status:'Baru',catatan:'Prospek dari nasabah Ahmad',created:new Date().toISOString()},
   ];
-  DB.set('leads',demoLeads);
-
   const demoActs=[
     {id:uid(),nama:'Budi Santoso',jenis:'Kunjungan',status:'Terjadwal',tanggal:today(),jam:'10:00',catatan:'Kunjungi toko untuk survey usaha',created:new Date().toISOString()},
     {id:uid(),nama:'Siti Rahayu',jenis:'Survey',status:'Terjadwal',tanggal:today(),jam:'14:00',catatan:'Survey lokasi salon dan rumah tinggal',created:new Date().toISOString()},
     {id:uid(),nama:'Hendra Wijaya',jenis:'Meeting',status:'Terjadwal',tanggal:today(),jam:'16:00',catatan:'Presentasi hasil analisa kredit',created:new Date().toISOString()},
     {id:uid(),nama:'Dewi Lestari',jenis:'Telepon',status:'Selesai',tanggal:today(),jam:'09:00',catatan:'Konfirmasi jadwal akad kredit',created:new Date().toISOString()},
   ];
-  DB.set('activities',demoActs);
 
   const demoKredits=[
     {id:uid(),noapps:'APP-240001',nama:'Dewi Lestari',jenis:'Kredit Modal Kerja',tujuan:'Tambah stok barang',plafond:'75000000',tenor:'36',bunga:'12',agunan:'SHM Ruko',nilaiAgunan:'150000000',status:'Approved',created:new Date().toISOString()},
     {id:uid(),noapps:'APP-240002',nama:'Ahmad Fauzi',jenis:'Kredit Investasi',tujuan:'Beli mesin las',plafond:'200000000',tenor:'60',bunga:'11',agunan:'SHM Rumah',nilaiAgunan:'350000000',status:'Akad',created:new Date(Date.now()-20*24*60*60*1000).toISOString()},
     {id:uid(),noapps:'APP-240003',nama:'Hendra Wijaya',jenis:'Kredit Modal Kerja',tujuan:'Modal proyek',plafond:'500000000',tenor:'24',bunga:'12.5',agunan:'SHM Tanah',nilaiAgunan:'1200000000',status:'Analisa',created:new Date().toISOString()},
   ];
-  DB.set('kredits',demoKredits);
+
+  // Upload ke Firestore via batch
+  try {
+    const batch = db.batch();
+    demoLeads.forEach(d => batch.set(db.collection('leads').doc(d.id), d));
+    demoActs.forEach(d => batch.set(db.collection('activities').doc(d.id), d));
+    demoKredits.forEach(d => batch.set(db.collection('kredits').doc(d.id), d));
+    await batch.commit();
+    console.log('Demo data uploaded to Firestore');
+  } catch(e) {
+    console.error('Seed to Firestore failed, using localStorage:', e);
+    DB.set('leads', demoLeads);
+    DB.set('activities', demoActs);
+    DB.set('kredits', demoKredits);
+  }
 
   const cfg=DB.settings();
   cfg.target=2000000000;cfg.outstanding=8500000000;
-  DB.set('settings',cfg);
+  localStorage.setItem('dpn_settings', JSON.stringify(cfg));
 }
 
 // ══════════════════════════════════════════
@@ -2354,10 +2374,16 @@ function showPinLockout(until) {
   countdown();
 }
 
+let _firestoreStarted = false;
 function unlockApp() {
   const overlay = document.getElementById('pin-overlay');
   overlay.classList.add('hide');
   setTimeout(() => { overlay.style.display = 'none'; }, 450);
+  if (!_firestoreStarted) {
+    _firestoreStarted = true;
+    updateSyncBadge('syncing');
+    startFirestoreListeners();
+  }
 }
 
 // ── SETUP ──
@@ -2509,8 +2535,6 @@ function resetPinDo() {
 //  INIT
 // ══════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', () => {
-  seedDemoData();
-
   // ── PIN SCREEN FIRST ──
   initPinScreen();
 
